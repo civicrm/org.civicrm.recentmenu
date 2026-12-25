@@ -95,8 +95,9 @@ function _get_recentmenu_items() {
     // No logged-in user?
     return NULL;
   }
+  $items = _recentmenu_without_related_memberships(iterator_to_array($recent));
   $menu = [
-    'label' => $navigation['label'] . ' (' . $recent->count() . ')',
+    'label' => $navigation['label'] . ' (' . count($items) . ')',
     'name' => 'recent_items',
     'icon' => $navigation['icon'],
     'child' => [],
@@ -105,7 +106,7 @@ function _get_recentmenu_items() {
     ->addSelect('name', 'title')
     ->execute()
     ->indexBy('name')->column('title');
-  foreach ($recent as $i => $item) {
+  foreach ($items as $i => $item) {
     $entityTitle = $entityTitles[$item['entity_type']] ?? '';
     $node = [
       'label' => $item['title'],
@@ -131,4 +132,52 @@ function _get_recentmenu_items() {
     $menu['child'][] = $node;
   }
   return $menu;
+}
+
+/**
+ * Remove related memberships from the recent items.
+ *
+ * Saving a primary membership also updates all of its related
+ * memberships (e.g. the employees covered by a company's membership),
+ * and each of those updates adds a recent item, flooding the menu.
+ * Only the primary membership should be listed.
+ *
+ * @param array $items
+ *   Recent items as returned by the RecentItem API.
+ * @param array|NULL $relatedMembershipIds
+ *   Ids of memberships known to be related (owner_membership_id set).
+ *   Looked up via the API when NULL; injectable for testing.
+ *
+ * @return array
+ *   Re-indexed recent items without related memberships.
+ */
+function _recentmenu_without_related_memberships(array $items, $relatedMembershipIds = NULL) {
+  $membershipIds = [];
+  foreach ($items as $item) {
+    if (($item['entity_type'] ?? NULL) === 'Membership' && !empty($item['entity_id'])) {
+      $membershipIds[] = (int) $item['entity_id'];
+    }
+  }
+  if (!$membershipIds) {
+    return array_values($items);
+  }
+  if ($relatedMembershipIds === NULL) {
+    try {
+      $relatedMembershipIds = \Civi\Api4\Membership::get(FALSE)
+        ->addSelect('id')
+        ->addWhere('id', 'IN', $membershipIds)
+        ->addWhere('owner_membership_id', 'IS NOT NULL')
+        ->execute()
+        ->column('id');
+    }
+    catch (Exception $e) {
+      // Never break the menu over this lookup.
+      return array_values($items);
+    }
+  }
+  $relatedMembershipIds = array_map('intval', $relatedMembershipIds);
+  return array_values(array_filter($items, function ($item) use ($relatedMembershipIds) {
+    return ($item['entity_type'] ?? NULL) !== 'Membership'
+      || !in_array((int) ($item['entity_id'] ?? 0), $relatedMembershipIds, TRUE);
+  }));
 }
